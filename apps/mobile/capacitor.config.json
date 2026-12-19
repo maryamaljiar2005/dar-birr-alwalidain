@@ -1,0 +1,6 @@
+{
+  "appId": "com.daralwalidain.app",
+  "appName": "دار بر الوالدين",
+  "webDir": "www",
+  "android": { "allowMixedContent": false, "backgroundColor": "#edf2fa" }
+}

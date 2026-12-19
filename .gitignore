@@ -1,0 +1,17 @@
+# مفتاح توقيع تطبيق أندرويد وكلمات السر بتاعته: ممنوع يترفعوا هنا أبدًا (الريبو عام)
+keystore.properties
+*.jks
+*.keystore
+apps/mobile/keys/
+
+# ملفات بتتعمل وقت البناء
+/index.html
+dist/
+apps-web/
+apps/mobile/www/
+node_modules/
+__pycache__/
+*.apk
+*.aab
+*.exe
+*.zip

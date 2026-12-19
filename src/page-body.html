@@ -1,0 +1,29 @@
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;const h=c.closest('table').rows[0].cells[i];c.dataset.l=h?(h.querySelector('.bi>span')||h).textContent:''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<div class="hdr">
+<header class="top">
+  <a class="brand" href="#start" id="brand">
+    <img src="logo.jpg" alt="" width="58" height="58">
+    <div><h1 id="nName">دار بر الوالدين</h1><p id="nDate"></p></div>
+  </a>
+  <div class="side" id="sideSw" role="group"><button type="button" class="ns" data-act="side" data-v="n" id="sideN">الحضانة</button><button type="button" class="qs" data-act="side" data-v="q" id="sideQ">دار القرآن</button></div>
+  <div class="tools">
+    <span class="chip" id="modeChip" hidden></span>
+    <button type="button" class="btn ghost" data-act="apps" id="appsBtn" hidden></button>
+    <button type="button" class="btn ghost sq" data-act="lang" id="langBtn"></button>
+    <button type="button" class="btn ghost sq" data-act="theme" id="themeBtn"></button>
+    <button type="button" class="btn ghost" data-act="settings" id="setBtn">الإعدادات</button>
+    <claude-people></claude-people>
+    <claude-share></claude-share>
+  </div>
+</header>
+<nav class="tabs scroll" id="tabs"></nav>
+</div>
+<main id="main"><div class="loading">جارٍ تحميل البيانات…</div></main>
+<footer id="foot"><b>دار بر الوالدين</b></footer>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<!--APP-->
+</body>
+</html>
