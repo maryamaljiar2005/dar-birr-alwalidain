@@ -55,6 +55,7 @@ const ACT = {
   askYes: async () => { const f = askCb; askCb = null; closeM(); if (f) await f(); },
   settings: () => openM('settings'),
   apps: () => openM('apps'),
+  copyIphone: () => copyText(IPHONE_URL, t('تم نسخ الرابط، ابعته للآيفون وافتحه من Safari', 'Link copied; send it to the iPhone and open it in Safari')),
   getApp: (d, el) => getApp(d.k, el),
   // updates of the offline copy
   updNow: () => { if (M?.save && M.k !== 'settings') return toast(t('احفظ أو أغلق النافذة المفتوحة أولًا', 'Save or close the open window first')); location.reload(); },
@@ -204,12 +205,13 @@ function start(d) {
   const h = location.hash.slice(1);
   UI.view = h ? viewFor(h) : d?.ui?.view ? viewFor(d.ui.view) : 'start';
   applyPrefs();
-  if (LOCAL) { $('#modeChip').hidden = false; document.title = t('دار بر الوالدين · نسخة الكمبيوتر', 'Dar Birr Alwalidain · desktop'); }
+  if (LOCAL) { $('#modeChip').hidden = false; document.title = t('دار بر الوالدين', 'Dar Birr Alwalidain'); }
   render(); boot();
   if (LOCAL) {
     // this copy started: it is safe to open it again (see tools/update-loader.js)
     try { localStorage.removeItem(LKEY + '-upd-boot'); } catch {}
-    if (UPD.base) { setTimeout(() => checkUpdate(), 4000); setInterval(() => checkUpdate(), 6 * 36e5); addEventListener('online', () => setTimeout(() => checkUpdate(), 2000)); }
+    if (UPD.pwa) { navigator.serviceWorker.addEventListener('message', swMsg); navigator.serviceWorker.register('sw.js').catch(() => {}); }
+    if (UPD.base || UPD.pwa) { setTimeout(() => checkUpdate(), 4000); setInterval(() => checkUpdate(), 6 * 36e5); addEventListener('online', () => setTimeout(() => checkUpdate(), 2000)); }
   }
   if (restoreM) { const tm2 = setInterval(() => { if (loaded) { clearInterval(tm2); const r = restoreM; restoreM = null; try { openM(r.k, r.a, r.v); if (M && r.tab && r.k === 'child') { M.tab = r.tab; $('#mb').innerHTML = profile(r.a); } } catch {} } }, 300); setTimeout(() => clearInterval(tm2), 15000); }
 }

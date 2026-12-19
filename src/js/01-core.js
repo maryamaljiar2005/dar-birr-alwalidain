@@ -311,6 +311,16 @@ const localDL = {save: async ({filename, data}) => {
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
   return {status: 'saved'};
 }};
+function shareDL() {
+  if (!window.DAR_PWA || !IOS || !navigator.canShare) return null;
+  return {save: async ({filename, data}) => {
+    const f = new File([data], filename, {type: /\.json$/.test(filename) ? 'application/json' : /\.html$/.test(filename) ? 'text/html' : 'text/csv'});
+    if (!navigator.canShare({files: [f]})) return localDL.save({filename, data});
+    try { await navigator.share({files: [f]}); }
+    catch (e) { if (e?.name === 'AbortError') throw {code: 'declined'}; return localDL.save({filename, data}); }
+    return {status: 'saved'};
+  }};
+}
 function capDL() {
   const C = window.Capacitor, P = C?.Plugins;
   if (!C?.isNativePlatform?.() || !P?.Filesystem || !P?.Share) return null;
@@ -326,7 +336,10 @@ function capDL() {
 /* ---------- updates of the offline copy (computer and phone apps) ----------
    The app checks a public folder (version.json + the newest copy). A newer copy is downloaded, checked and kept on the device;
    tools/update-loader.js opens it in place of the built-in copy from the next launch, or at once with «تحديث الآن». */
-const UPD = {base: LOCAL ? String(window.DAR_UPDATE_URL || '') : '', build: Number(window.DAR_BUILD) || 0, ready: null, busy: false};
+const UPD = {base: LOCAL ? String(window.DAR_UPDATE_URL || '') : '', build: Number(window.DAR_BUILD) || 0, ready: null, busy: false,
+  // the iPhone copy (added to the home screen from GitHub Pages): its service worker, docs/sw.js, keeps it for offline use and brings new versions
+  pwa: LOCAL && !!window.DAR_PWA && 'serviceWorker' in navigator};
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const buildT = b => { const x = String(b); return x.length >= 8 ? fmtY(x.slice(0, 4) + '-' + x.slice(4, 6) + '-' + x.slice(6, 8)) + (x.length >= 12 ? ' · ' + x.slice(8, 10) + ':' + x.slice(10, 12) : '') : x; };
 function updUrls(f) {
   const u = [UPD.base + f], m = UPD.base.match(/^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.*)$/);
@@ -343,7 +356,28 @@ async function updGet(f, json) {
 }
 async function sha256(x) { const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(x)); return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join(''); }
 const updNotes = n => !n ? '' : typeof n === 'string' ? n : t(n.ar || n.en || '', n.en || n.ar || '');
+let swWait = null;
+function swMsg(e) {
+  const d = e.data || {};
+  if (d.type === 'dar-update' && d.build > UPD.build) { UPD.ready = {build: d.build, notes: d.notes || (UPD.ready?.build === d.build ? UPD.ready.notes : null)}; render(); }
+  if (swWait && /^dar-(update|latest|fail)$/.test(d.type)) swWait(d.type);
+}
+function swCheck(manual) {
+  const c = navigator.serviceWorker.controller;
+  if (!c || UPD.busy) { if (manual && !c) toast(t('تعذّر البحث عن تحديث، تأكد من الاتصال بالإنترنت', 'Could not check for updates; check the internet connection')); return Promise.resolve(); }
+  UPD.busy = true; if (manual) render();
+  return new Promise(res => {
+    const done = k => {
+      clearTimeout(tm); swWait = null; UPD.busy = false;
+      if (manual) toast(k === 'dar-update' ? t('التحديث جاهز', 'The update is ready') : k === 'dar-latest' ? t('عندك أحدث نسخة من البرنامج', 'You have the latest version') : t('تعذّر البحث عن تحديث، تأكد من الاتصال بالإنترنت', 'Could not check for updates; check the internet connection'));
+      render(); res();
+    }, tm = setTimeout(() => done('dar-fail'), 30000);
+    swWait = done;
+    c.postMessage({type: 'check', build: UPD.build, manual: !!manual});
+  });
+}
 async function checkUpdate(manual) {
+  if (UPD.pwa && !UPD.base) return swCheck(manual);
   if (!UPD.base) { if (manual) toast(t('التحديث التلقائي غير مفعّل في هذه النسخة', 'Automatic updates are not set up in this copy')); return; }
   if (UPD.busy) return;
   UPD.busy = true; if (manual) render();
@@ -587,7 +621,7 @@ function subscribe(side) {
 }
 async function boot() {
   boot.t = setTimeout(() => { stale = true; render(); }, 10000);
-  if (LOCAL) { try { db = await localDB(); dl = capDL() || localDL; navigator.storage?.persist?.().catch(() => {}); } catch { db = null; } }
+  if (LOCAL) { try { db = await localDB(); dl = capDL() || shareDL() || localDL; navigator.storage?.persist?.().catch(() => {}); } catch { db = null; } }
   else { try { db = await window.claude?.use?.('db'); } catch { db = null; } }
   if (!db) { nodb = true; clearTimeout(boot.t); render(); return; }
   subscribe('n'); subscribe('q');
@@ -616,7 +650,7 @@ function applyPrefs() {
   $('#brand').title = t('الرجوع لاختيار القسم', 'Back to choosing a section');
   $('#sideSw').setAttribute('aria-label', t('القسم', 'Section'));
   $('#tabs').setAttribute('aria-label', t('أقسام النظام', 'Sections'));
-  $('#modeChip').textContent = t('نسخة الكمبيوتر · تعمل بدون إنترنت', 'Desktop version · works offline');
+  $('#modeChip').textContent = t('تعمل بدون إنترنت', 'Works offline');
   $('.brand img').alt = t('شعار ', 'Logo of ') + NAME();
 }
 function setSide(s) {

@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
-<script>window.DAR_LOCAL = true; window.DAR_BUILD = 202612191903; window.DAR_UPDATE_URL = "https://raw.githubusercontent.com/maryamaljiar2005/dar-birr-alwalidain/main/app/";</script>
+<script>window.DAR_LOCAL = true; window.DAR_BUILD = 202612192118; window.DAR_UPDATE_URL = "https://raw.githubusercontent.com/maryamaljiar2005/dar-birr-alwalidain/main/app/";</script>
 <script>/* Self-update: a newer copy the app downloaded earlier is kept in this device's storage and opened in place of the built-in one.
    If that newer copy ever fails to start, the next launch goes back to the built-in copy and never opens that version again. */
 (function () {
@@ -762,6 +762,16 @@ const localDL = {save: async ({filename, data}) => {
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
   return {status: 'saved'};
 }};
+function shareDL() {
+  if (!window.DAR_PWA || !IOS || !navigator.canShare) return null;
+  return {save: async ({filename, data}) => {
+    const f = new File([data], filename, {type: /\.json$/.test(filename) ? 'application/json' : /\.html$/.test(filename) ? 'text/html' : 'text/csv'});
+    if (!navigator.canShare({files: [f]})) return localDL.save({filename, data});
+    try { await navigator.share({files: [f]}); }
+    catch (e) { if (e?.name === 'AbortError') throw {code: 'declined'}; return localDL.save({filename, data}); }
+    return {status: 'saved'};
+  }};
+}
 function capDL() {
   const C = window.Capacitor, P = C?.Plugins;
   if (!C?.isNativePlatform?.() || !P?.Filesystem || !P?.Share) return null;
@@ -777,7 +787,10 @@ function capDL() {
 /* ---------- updates of the offline copy (computer and phone apps) ----------
    The app checks a public folder (version.json + the newest copy). A newer copy is downloaded, checked and kept on the device;
    tools/update-loader.js opens it in place of the built-in copy from the next launch, or at once with «تحديث الآن». */
-const UPD = {base: LOCAL ? String(window.DAR_UPDATE_URL || '') : '', build: Number(window.DAR_BUILD) || 0, ready: null, busy: false};
+const UPD = {base: LOCAL ? String(window.DAR_UPDATE_URL || '') : '', build: Number(window.DAR_BUILD) || 0, ready: null, busy: false,
+  // the iPhone copy (added to the home screen from GitHub Pages): its service worker, docs/sw.js, keeps it for offline use and brings new versions
+  pwa: LOCAL && !!window.DAR_PWA && 'serviceWorker' in navigator};
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const buildT = b => { const x = String(b); return x.length >= 8 ? fmtY(x.slice(0, 4) + '-' + x.slice(4, 6) + '-' + x.slice(6, 8)) + (x.length >= 12 ? ' · ' + x.slice(8, 10) + ':' + x.slice(10, 12) : '') : x; };
 function updUrls(f) {
   const u = [UPD.base + f], m = UPD.base.match(/^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.*)$/);
@@ -794,7 +807,28 @@ async function updGet(f, json) {
 }
 async function sha256(x) { const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(x)); return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join(''); }
 const updNotes = n => !n ? '' : typeof n === 'string' ? n : t(n.ar || n.en || '', n.en || n.ar || '');
+let swWait = null;
+function swMsg(e) {
+  const d = e.data || {};
+  if (d.type === 'dar-update' && d.build > UPD.build) { UPD.ready = {build: d.build, notes: d.notes || (UPD.ready?.build === d.build ? UPD.ready.notes : null)}; render(); }
+  if (swWait && /^dar-(update|latest|fail)$/.test(d.type)) swWait(d.type);
+}
+function swCheck(manual) {
+  const c = navigator.serviceWorker.controller;
+  if (!c || UPD.busy) { if (manual && !c) toast(t('تعذّر البحث عن تحديث، تأكد من الاتصال بالإنترنت', 'Could not check for updates; check the internet connection')); return Promise.resolve(); }
+  UPD.busy = true; if (manual) render();
+  return new Promise(res => {
+    const done = k => {
+      clearTimeout(tm); swWait = null; UPD.busy = false;
+      if (manual) toast(k === 'dar-update' ? t('التحديث جاهز', 'The update is ready') : k === 'dar-latest' ? t('عندك أحدث نسخة من البرنامج', 'You have the latest version') : t('تعذّر البحث عن تحديث، تأكد من الاتصال بالإنترنت', 'Could not check for updates; check the internet connection'));
+      render(); res();
+    }, tm = setTimeout(() => done('dar-fail'), 30000);
+    swWait = done;
+    c.postMessage({type: 'check', build: UPD.build, manual: !!manual});
+  });
+}
 async function checkUpdate(manual) {
+  if (UPD.pwa && !UPD.base) return swCheck(manual);
   if (!UPD.base) { if (manual) toast(t('التحديث التلقائي غير مفعّل في هذه النسخة', 'Automatic updates are not set up in this copy')); return; }
   if (UPD.busy) return;
   UPD.busy = true; if (manual) render();
@@ -1038,7 +1072,7 @@ function subscribe(side) {
 }
 async function boot() {
   boot.t = setTimeout(() => { stale = true; render(); }, 10000);
-  if (LOCAL) { try { db = await localDB(); dl = capDL() || localDL; navigator.storage?.persist?.().catch(() => {}); } catch { db = null; } }
+  if (LOCAL) { try { db = await localDB(); dl = capDL() || shareDL() || localDL; navigator.storage?.persist?.().catch(() => {}); } catch { db = null; } }
   else { try { db = await window.claude?.use?.('db'); } catch { db = null; } }
   if (!db) { nodb = true; clearTimeout(boot.t); render(); return; }
   subscribe('n'); subscribe('q');
@@ -1067,7 +1101,7 @@ function applyPrefs() {
   $('#brand').title = t('الرجوع لاختيار القسم', 'Back to choosing a section');
   $('#sideSw').setAttribute('aria-label', t('القسم', 'Section'));
   $('#tabs').setAttribute('aria-label', t('أقسام النظام', 'Sections'));
-  $('#modeChip').textContent = t('نسخة الكمبيوتر · تعمل بدون إنترنت', 'Desktop version · works offline');
+  $('#modeChip').textContent = t('تعمل بدون إنترنت', 'Works offline');
   $('.brand img').alt = t('شعار ', 'Logo of ') + NAME();
 }
 function setSide(s) {
@@ -1121,6 +1155,8 @@ function doRender() {
   else if (!loaded) h = `<div class="loading">${stale ? t('تعذّر الوصول إلى البيانات حتى الآن. تحقق من الاتصال، وستظهر البيانات فور وصولها.', 'The data could not be reached yet. Check the connection; it will appear as soon as it arrives.') : t('جارٍ تحميل البيانات…', 'Loading data…')}</div>`;
   else h = (stale ? `<div class="note">${t('قد لا تكون هذه أحدث البيانات، جارٍ محاولة الاتصال.', 'This may not be the latest data; trying to connect.')}</div>` : '') + (V[UI.view] || V.home)();
   if (UPD.ready && !nodb) h = `<div class="note row between upd"><span>${t(`نسخة جديدة من البرنامج جاهزة (${buildT(UPD.ready.build)})${updNotes(UPD.ready.notes) ? ': ' + updNotes(UPD.ready.notes) : ''}. تفتح تلقائيًا في المرة القادمة، أو اضغط «تحديث الآن».`, `A new version of the app is ready (${buildT(UPD.ready.build)})${updNotes(UPD.ready.notes) ? ': ' + updNotes(UPD.ready.notes) : ''}. It opens automatically next time, or press "Update now".`).replace(/[<>&]/g, c => ({'<': '&lt;', '>': '&gt;', '&': '&amp;'}[c]))}</span><button class="btn pri" data-act="updNow">${L('تحديث الآن', 'Update now')}</button></div>` + h;
+  // the iPhone copy opened in Safari: it works offline and keeps its data only once it is added to the home screen and opened from there
+  if (window.DAR_PWA && IOS && !navigator.standalone && UI.view === 'start') h = `<div class="note">${t('عشان البرنامج يشتغل من غير إنترنت ويحفظ بياناته على الآيفون: اضغط زر «مشاركة» في Safari، ثم «إضافة إلى الشاشة الرئيسية»، وافتحه بعد كده من الأيقونة دايمًا.', 'To use the app offline and keep its data on this iPhone: tap Share in Safari, then "Add to Home Screen", and always open it from that icon.')}</div>` + h;
   main.innerHTML = h;
   if (fid) { const el = document.getElementById(fid); if (el) el.focus({preventScroll: true}); }
   if (M?.refresh && !M.dirty) {
@@ -1483,7 +1519,7 @@ V.data = () => {
   const lb = Number(lsGet('backup')) || 0;
   const ex = Q ? [['kids', 'الطلاب وأولياء الأمور', 'Students and parents', 'الاسم، الحلقة، الميلاد، ولي الأمر، الأرقام، عدد الأجزاء، الموضع الحالي', 'Name, circle, birth date, parent, numbers, juz count, current position'], ['juz', 'الأجزاء المحفوظة', 'Juz memorized', 'كل طالب والأجزاء التي أتمّها', 'Each student and the juz completed'], ['hifz', 'سجل التسميع', 'Recitation log', 'كل تسميع: من وإلى، عدد الآيات، التقدير', 'Every recitation: from, to, ayahs, grade'], ['exams', 'نتائج الاختبارات', 'Exam results', 'كل اختبار ودرجة كل طالب', 'Each exam and every score'], ['log', 'سجل التواصل', 'Contact log', 'كل مكالمة أو رسالة مع ولي الأمر', 'Every call or message with a parent'], ['fees', 'كشف المصروفات', 'Fees sheet', 'المطلوب والمدفوع والمتبقي عن ' + fmtM(UI.fMonth), 'Due, paid and remaining for ' + fmtM(UI.fMonth)], ['pays', 'سجل الدفعات', 'Payments', 'كل دفعة برقم الإيصال', 'Every payment with its receipt number']]
     : [['kids', 'الأطفال وأولياء الأمور', 'Children and parents', 'الاسم، الفصل، الميلاد، ولي الأمر، الأرقام، المستوى، عدد الكتب', 'Name, class, birth date, parent, numbers, level, books'], ['exams', 'نتائج الاختبارات', 'Exam results', 'كل اختبار ودرجة كل طفل والتقدير', 'Each exam, every score and grade'], ['books', 'الكتب المستلمة', 'Books received', 'كل طفل والكتب التي استلمها وتاريخ الاستلام', 'Each child, the books received and when'], ['log', 'سجل التواصل', 'Contact log', 'كل مكالمة أو رسالة أو مقابلة مع ولي الأمر', 'Every call, message or meeting with a parent'], ['fees', 'كشف المصروفات', 'Fees sheet', 'المطلوب والمدفوع والمتبقي عن ' + fmtM(UI.fMonth), 'Due, paid and remaining for ' + fmtM(UI.fMonth)], ['pays', 'سجل الدفعات', 'Payments', 'كل دفعة برقم الإيصال والتاريخ والمبلغ والبند', 'Every payment with receipt number, date, amount and item']];
-  const where = LOCAL ? t('هذه نسخة الكمبيوتر: البيانات محفوظة على هذا الجهاز وفي هذا البرنامج فقط، للقسمين معًا. احفظ نسخة احتياطية كل أسبوع على فلاشة أو Google Drive، وبها تنقل البيانات لجهاز آخر.', 'This is the desktop version: the data of both sections is saved on this device only. Save a backup every week to a USB stick or Google Drive; the same file moves the data to another device.')
+  const where = LOCAL ? t('هذه النسخة تعمل بدون إنترنت: البيانات محفوظة على هذا الجهاز وفي هذا البرنامج فقط، للقسمين معًا. احفظ نسخة احتياطية كل أسبوع على فلاشة أو Google Drive، وبها تنقل البيانات لجهاز آخر.', 'This copy works offline: the data of both sections is saved on this device only. Save a backup every week to a USB stick or Google Drive; the same file moves the data to another device.')
     : t('البيانات محفوظة أونلاين مع هذه الصفحة على claude.ai، وتظهر لكل من تشاركين الصفحة معه. النسخة الاحتياطية تحفظ بيانات العام الدراسي الحالي للقسمين في ملف واحد، ويمكن فتحه في نسخة الكمبيوتر أو الموبايل.', 'The data is saved online with this page on claude.ai and is shown to everyone you share the page with. A backup saves this school year for both sections in one file, which the desktop or phone version can open.');
   return `<div class="vhead"><div><h2>${L('البيانات: حفظ واستيراد', 'Data: backup and import')}</h2><p>${t('النسخ الاحتياطي والاستعادة، واستيراد القوائم من Excel، وتصدير الكشوف.', 'Backup and restore, importing lists from Excel, and exporting sheets.')}</p></div></div>
   <div class="cols">
@@ -1580,19 +1616,20 @@ MOD.settings = (a, v) => {
       <p class="mut sm">${t('يمكن التبديل بسرعة من زرّي اللغة والمظهر أعلى الصفحة.', 'You can also switch quickly with the language and theme buttons at the top.')}</p></div>
     ${LOCAL ? `<div class="soft" style="margin-top:12px;display:grid;gap:10px"><b>${L('تحديثات البرنامج', 'App updates')}</b>
       <span class="sm">${t('النسخة الحالية', 'Current version')}: <b style="display:inline">${esc(buildT(UPD.build))}</b>${window.DAR_SWAPPED ? ' · ' + t('محدّثة تلقائيًا', 'updated automatically') : ''}</span>
-      <span class="mut sm">${UPD.base ? t('البرنامج يبحث عن نسخة جديدة تلقائيًا كل ما يكون فيه إنترنت، وبياناتك تفضل زي ما هي.', 'The app looks for a new version by itself whenever there is internet, and your data stays as it is.') : t('التحديث التلقائي غير مفعّل في هذه النسخة.', 'Automatic updates are not set up in this copy.')}</span>
-      <div class="row">${UPD.base ? `<button type="button" class="btn" data-act="updCheck" ${UPD.busy ? 'disabled' : ''}>${L(UPD.busy ? 'جارٍ البحث…' : 'البحث عن تحديث', UPD.busy ? 'Checking…' : 'Check for updates')}</button>` : ''}${UPD.ready ? `<button type="button" class="btn pri" data-act="updNow">${L('تحديث الآن', 'Update now')}</button>` : ''}${window.DAR_SWAPPED ? `<button type="button" class="btn ghost" data-act="updBack">${L('الرجوع للنسخة المثبتة', 'Back to the installed version')}</button>` : ''}</div></div>` : ''}
+      <span class="mut sm">${UPD.base || UPD.pwa ? t('البرنامج يبحث عن نسخة جديدة تلقائيًا كل ما يكون فيه إنترنت، وبياناتك تفضل زي ما هي.', 'The app looks for a new version by itself whenever there is internet, and your data stays as it is.') : t('التحديث التلقائي غير مفعّل في هذه النسخة.', 'Automatic updates are not set up in this copy.')}</span>
+      <div class="row">${UPD.base || UPD.pwa ? `<button type="button" class="btn" data-act="updCheck" ${UPD.busy ? 'disabled' : ''}>${L(UPD.busy ? 'جارٍ البحث…' : 'البحث عن تحديث', UPD.busy ? 'Checking…' : 'Check for updates')}</button>` : ''}${UPD.ready ? `<button type="button" class="btn pri" data-act="updNow">${L('تحديث الآن', 'Update now')}</button>` : ''}${window.DAR_SWAPPED ? `<button type="button" class="btn ghost" data-act="updBack">${L('الرجوع للنسخة المثبتة', 'Back to the installed version')}</button>` : ''}</div></div>` : ''}
     <div class="soft row between" style="margin-top:12px"><span>${t('النسخ الاحتياطي، والاستعادة، والاستيراد من Excel في صفحة البيانات.', 'Backup, restore and Excel import are on the Data page.')}</span><a class="btn" href="#data" data-act="close">${L('صفحة البيانات', 'Data page')}</a></div>`,
     save: x => req(x.name, t('الاسم', 'the name')) && put('settings/main', {...SETTINGS, ...x})});
 };
-// downloading the desktop and Android versions from inside the page
+// downloading the desktop and Android versions from inside the page; the iPhone copy is a home-screen app on GitHub Pages
+const IPHONE_URL = 'https://maryamaljiar2005.github.io/dar-birr-alwalidain/';
 const APPS = [
-  {k: 'win', file: '/_blob/b3f8f3d0cc7e5bd9bf82543a640f5ea8', name: 'Dar-Birr-Alwalidain-Windows.zip', t: ['الكمبيوتر (ويندوز)', 'Computer (Windows)'], d: ['افتح الملف المضغوط وشغّل <bdi style="white-space:nowrap">Dar-Birr-Alwalidain-Setup.exe</bdi>. لو ظهرت رسالة ويندوز الزرقاء اضغط «مزيد من المعلومات» ثم «تشغيل على أي حال». بعد التثبيت تظهر أيقونة «دار بر الوالدين» على سطح المكتب.', 'Open the zip and run <bdi style="white-space:nowrap">Dar-Birr-Alwalidain-Setup.exe</bdi>. If the blue Windows message appears, choose "More info" then "Run anyway". A desktop icon appears after setup.']},
-  {k: 'android', file: '/_blob/6c702e47525b428e4a9498496385b6ab', name: 'Dar-Birr-Alwalidain-Android.zip', t: ['موبايل أندرويد', 'Android phone'], d: ['نزّله من متصفح Chrome على الموبايل، افتح الملف المضغوط واضغط <bdi style="white-space:nowrap">Dar-Birr-Alwalidain.apk</bdi>، ووافق على التثبيت من هذا المصدر لو طلبها الموبايل.', 'Download it in Chrome on the phone, open the zip and tap <bdi style="white-space:nowrap">Dar-Birr-Alwalidain.apk</bdi>, allowing installs from this source if asked.']},
+  {k: 'win', file: '/_blob/94462c463606a7b103f1145e3e9b7d75', name: 'Dar-Birr-Alwalidain-Windows.zip', t: ['الكمبيوتر (ويندوز)', 'Computer (Windows)'], d: ['افتح الملف المضغوط وشغّل <bdi style="white-space:nowrap">Dar-Birr-Alwalidain-Setup.exe</bdi>. لو ظهرت رسالة ويندوز الزرقاء اضغط «مزيد من المعلومات» ثم «تشغيل على أي حال». بعد التثبيت تظهر أيقونة «دار بر الوالدين» على سطح المكتب.', 'Open the zip and run <bdi style="white-space:nowrap">Dar-Birr-Alwalidain-Setup.exe</bdi>. If the blue Windows message appears, choose "More info" then "Run anyway". A desktop icon appears after setup.']},
+  {k: 'android', file: '/_blob/41a0917c49c61720a6a0f02a5b2eaf7c', name: 'Dar-Birr-Alwalidain-Android.zip', t: ['موبايل أندرويد', 'Android phone'], d: ['نزّله من متصفح Chrome على الموبايل، افتح الملف المضغوط واضغط <bdi style="white-space:nowrap">Dar-Birr-Alwalidain.apk</bdi>، ووافق على التثبيت من هذا المصدر لو طلبها الموبايل.', 'Download it in Chrome on the phone, open the zip and tap <bdi style="white-space:nowrap">Dar-Birr-Alwalidain.apk</bdi>, allowing installs from this source if asked.']},
   {k: 'html', file: 'apps/dar-alwalidain-offline.txt', name: 'Dar-Birr-Alwalidain.html', t: ['ملف يعمل على أي كمبيوتر', 'One file for any computer'], d: ['ملف واحد يفتح بمتصفح Chrome أو Edge من غير تثبيت ولا إنترنت (يصلح للماك أيضًا).', 'A single file that opens in Chrome or Edge with no install and no internet (works on a Mac too).']}
 ];
 MOD.apps = () => modal({title: L('تحميل البرنامج على أجهزتك', 'Get the app on your devices'), body: `<div style="display:grid;gap:12px">${APPS.map(a => `<div class="soft row between" style="gap:12px"><div style="flex:1 1 240px"><b>${L(...a.t)}</b><p class="mut sm" style="margin:4px 0 0">${t(...a.d)}</p></div><button type="button" class="btn pri" data-act="getApp" data-k="${a.k}">${I.down} ${L('تحميل', 'Download')}</button></div>`).join('')}
-  <div class="soft"><b>${L('آيفون', 'iPhone')}</b><p class="mut sm" style="margin:4px 0 0">${t('أبل لا تسمح بتثبيت تطبيقات من خارج App Store. افتح رابط النظام هذا من Safari واختر «مشاركة» ثم «إضافة إلى الشاشة الرئيسية» ليظهر كأيقونة (يحتاج إنترنت).', 'Apple does not allow installing apps from outside the App Store. Open this page in Safari, then Share → Add to Home Screen to get an icon (needs internet).')}</p></div>
+  <div class="soft row between" style="gap:12px"><div style="flex:1 1 240px"><b>${L('آيفون', 'iPhone')}</b><p class="mut sm" style="margin:4px 0 0">${t('افتح الرابط ده من Safari على الآيفون، واضغط «مشاركة» ثم «إضافة إلى الشاشة الرئيسية»، وافتحه بعد كده من الأيقونة دايمًا. يشتغل من غير إنترنت ويتحدّث لوحده.', 'Open this link in Safari on the iPhone, tap Share, then "Add to Home Screen", and always open it from that icon. It works offline and updates itself.')}</p><p class="sm" style="margin:6px 0 0"><bdi dir="ltr" style="word-break:break-all">${IPHONE_URL}</bdi></p></div><button type="button" class="btn pri" data-act="copyIphone">${I.copy} ${L('نسخ الرابط', 'Copy link')}</button></div>
   <p class="mut sm">${t('كل نسخة تحفظ بياناتها على جهازها. لنقل البيانات بين الأجهزة استخدم «حفظ نسخة احتياطية» ثم «استعادة من ملف» من صفحة البيانات.', 'Each copy keeps its data on its own device. To move data between devices, save a backup and restore it from the Data page.')}</p></div>`});
 async function getApp(k, btn) {
   const a = APPS.find(x => x.k === k); if (!a || !dl) return toast(t('التحميل غير متاح هنا', 'Downloading is not available here'));
@@ -2016,6 +2053,7 @@ const ACT = {
   askYes: async () => { const f = askCb; askCb = null; closeM(); if (f) await f(); },
   settings: () => openM('settings'),
   apps: () => openM('apps'),
+  copyIphone: () => copyText(IPHONE_URL, t('تم نسخ الرابط، ابعته للآيفون وافتحه من Safari', 'Link copied; send it to the iPhone and open it in Safari')),
   getApp: (d, el) => getApp(d.k, el),
   // updates of the offline copy
   updNow: () => { if (M?.save && M.k !== 'settings') return toast(t('احفظ أو أغلق النافذة المفتوحة أولًا', 'Save or close the open window first')); location.reload(); },
@@ -2165,12 +2203,13 @@ function start(d) {
   const h = location.hash.slice(1);
   UI.view = h ? viewFor(h) : d?.ui?.view ? viewFor(d.ui.view) : 'start';
   applyPrefs();
-  if (LOCAL) { $('#modeChip').hidden = false; document.title = t('دار بر الوالدين · نسخة الكمبيوتر', 'Dar Birr Alwalidain · desktop'); }
+  if (LOCAL) { $('#modeChip').hidden = false; document.title = t('دار بر الوالدين', 'Dar Birr Alwalidain'); }
   render(); boot();
   if (LOCAL) {
     // this copy started: it is safe to open it again (see tools/update-loader.js)
     try { localStorage.removeItem(LKEY + '-upd-boot'); } catch {}
-    if (UPD.base) { setTimeout(() => checkUpdate(), 4000); setInterval(() => checkUpdate(), 6 * 36e5); addEventListener('online', () => setTimeout(() => checkUpdate(), 2000)); }
+    if (UPD.pwa) { navigator.serviceWorker.addEventListener('message', swMsg); navigator.serviceWorker.register('sw.js').catch(() => {}); }
+    if (UPD.base || UPD.pwa) { setTimeout(() => checkUpdate(), 4000); setInterval(() => checkUpdate(), 6 * 36e5); addEventListener('online', () => setTimeout(() => checkUpdate(), 2000)); }
   }
   if (restoreM) { const tm2 = setInterval(() => { if (loaded) { clearInterval(tm2); const r = restoreM; restoreM = null; try { openM(r.k, r.a, r.v); if (M && r.tab && r.k === 'child') { M.tab = r.tab; $('#mb').innerHTML = profile(r.a); } } catch {} } }, 300); setTimeout(() => clearInterval(tm2), 15000); }
 }

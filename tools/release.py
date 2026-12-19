@@ -6,7 +6,8 @@ python3 tools/release.py [--repo PATH] [--ar "ما الجديد"] [--en "What is
 2. Writes the offline copy and version.json into the app/ folder of the GitHub repository
    (default: this project itself when it is that repository, otherwise ../dar-birr-alwalidain).
    Once that folder is pushed, every installed computer and phone app finds the new version and updates itself.
-3. Copies the same file to dist/, apps/mobile/www/ (the Android app) and apps-web/apps/ (the download on the claude.ai page).
+3. Writes the iPhone copy into docs/ (served by GitHub Pages; added to the home screen from Safari) with its own version.json.
+4. Copies the offline copy to dist/, apps/mobile/www/ (the Android app) and apps-web/apps/ (the download on the claude.ai page).
 """
 import datetime, hashlib, json, pathlib, shutil, subprocess, sys
 root = pathlib.Path(__file__).resolve().parent.parent
@@ -37,8 +38,16 @@ info = {'build': build, 'file': NAME, 'sha256': hashlib.sha256(data).hexdigest()
         'notes': {'ar': opts.get('ar', ''), 'en': opts.get('en', '')}}
 (repo / 'app' / 'version.json').write_text(json.dumps(info, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
+# the iPhone copy: same program and build number, with the home-screen bits; its service worker reads docs/version.json
+docs = repo / 'docs'
+docs.mkdir(exist_ok=True)
+subprocess.run([py, root / 'tools' / 'build-offline.py', root / 'tools' / 'fonts-inline.css', docs / 'index.html', '--build', str(build), '--pwa'], check=True)
+for f in (root / 'tools' / 'pwa').iterdir(): shutil.copyfile(f, docs / f.name)
+(docs / '.nojekyll').write_text('', encoding='utf-8')
+(docs / 'version.json').write_text(json.dumps({'build': build, 'notes': info['notes']}, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
 for dst in [root / 'apps' / 'mobile' / 'www' / 'index.html', root / 'apps-web' / 'apps' / 'dar-alwalidain-offline.txt']:
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(out, dst)
 print('release', build, 'sha256', info['sha256'][:12], '->', repo / 'app')
-print('next: commit and push the app/ folder of', repo)
+print('next: commit and push the app/ and docs/ folders of', repo)

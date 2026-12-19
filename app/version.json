@@ -1,10 +1,10 @@
 {
-  "build": 202612191903,
+  "build": 202612192118,
   "file": "dar-birr-alwalidain.html",
-  "sha256": "a458e93ce343a0d92e5217fc6df691102031dd02aedc329f446b0c9c6518301b",
-  "size": 1038857,
+  "sha256": "7c0242ecfcbc14e9fd3afe8d57064a7a805449bf4ef2e777e26ed8d1a87abae5",
+  "size": 1042534,
   "notes": {
-    "ar": "طباعة إيصال الرسوم، والتحديث التلقائي للبرنامج",
-    "en": "Printing fee receipts, and automatic updates"
+    "ar": "نسخة الآيفون، وتحسينات بسيطة",
+    "en": "iPhone version, and small improvements"
   }
 }
