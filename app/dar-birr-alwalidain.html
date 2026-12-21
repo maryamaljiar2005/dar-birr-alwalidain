@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
-<script>window.DAR_LOCAL = true; window.DAR_BUILD = 202612192118; window.DAR_UPDATE_URL = "https://raw.githubusercontent.com/maryamaljiar2005/dar-birr-alwalidain/main/app/";</script>
+<script>window.DAR_LOCAL = true; window.DAR_BUILD = 202612212321; window.DAR_UPDATE_URL = "https://raw.githubusercontent.com/maryamaljiar2005/dar-birr-alwalidain/main/app/";</script>
 <script>/* Self-update: a newer copy the app downloaded earlier is kept in this device's storage and opened in place of the built-in one.
    If that newer copy ever fails to start, the next launch goes back to the built-in copy and never opens that version again. */
 (function () {
@@ -719,12 +719,14 @@ async function localDB() {
     try { Object.entries(JSON.parse(lsGet('db') || '{}')).forEach(([k, v]) => map.set(k, Object.freeze(v))); } catch {}
   }
   const save = paths => new Promise((res, rej) => {
+    api._changed?.();
     if (idb) {
       const tx = idb.transaction('docs', 'readwrite'), os = tx.objectStore('docs');
       paths.forEach(p => map.has(p) ? os.put(map.get(p), p) : os.delete(p));
       tx.oncomplete = () => res(); tx.onerror = tx.onabort = () => rej({code: tx.error?.name === 'QuotaExceededError' ? 'quota_exceeded' : 'unavailable', message: String(tx.error)});
     } else { try { localStorage.setItem(LKEY + '-db', JSON.stringify(Object.fromEntries(map))); res(); } catch { rej({code: 'quota_exceeded', message: 'storage full'}); } }
   });
+  const api = {};
   let nt = 0; const notify = () => { if (!nt) nt = setTimeout(() => { nt = 0; Ls.forEach(l => l()); }, 0); };
   const meta = {fromCache: false, hasPendingWrites: false};
   const snap = p => ({id: p.slice(p.lastIndexOf('/') + 1), exists: map.has(p), data: () => map.get(p), metadata: meta});
@@ -752,8 +754,10 @@ async function localDB() {
     onSnapshot(next) { const l = () => next(snap(p)); Ls.add(l); setTimeout(l, 0); return () => Ls.delete(l); },
     collection: c => coll(p + '/' + c)});
   const coll = c => Object.assign(query(c), {path: c, doc: id => ref(c + '/' + (id || uid())), add: async d => { const x = ref(c + '/' + uid()); await x.set(d); return x; }});
-  return {doc: ref, collection: coll, _all: () => Object.fromEntries(map),
-    async _replace(docs) { const old = [...map.keys()]; map.clear(); for (const [k, v] of Object.entries(docs)) map.set(k, Object.freeze(clone(v))); notify(); await save([...new Set([...old, ...map.keys()])]); }};
+  // _peek, _apply and _changed are for the sync between devices (04b-sync.js)
+  return Object.assign(api, {doc: ref, collection: coll, _all: () => Object.fromEntries(map), _peek: p => map.get(p),
+    async _apply(list) { for (const [p, v] of list) { if (v === undefined) map.delete(p); else map.set(p, Object.freeze(clone(v))); } notify(); await save(list.map(x => x[0])); },
+    async _replace(docs) { const old = [...map.keys()]; map.clear(); for (const [k, v] of Object.entries(docs)) map.set(k, Object.freeze(clone(v))); notify(); await save([...new Set([...old, ...map.keys()])]); }});
 }
 const localDL = {save: async ({filename, data}) => {
   const a = document.createElement('a');
@@ -877,9 +881,11 @@ async function doRestore(file) {
   const docs = Object.fromEntries(Object.entries(j.docs).filter(([k, v]) => /^[\w.~:@+-]+(\/[\w.~:@+-]+)+$/.test(k) && k.split('/').length % 2 === 0 && v && typeof v === 'object' && !Array.isArray(v)));
   const n = Object.keys(docs).length, nq = Object.keys(docs).filter(k => k.startsWith('q_')).length;
   const when = j.at ? t(' بتاريخ ', ' dated ') + fmtFull(String(j.at).slice(0, 10)) : '';
-  ask(t(`استعادة ${n} سجل من النسخة الاحتياطية${when} (منها ${nq} لدار القرآن)؟ ${db?._replace ? 'ستحل محل كل البيانات الحالية على هذا الجهاز.' : 'السجلات الموجودة بنفس المعرّف ستُستبدل، والباقي يبقى كما هو.'}`,
-    `Restore ${n} records from the backup${when} (${nq} of them for the Quran school)? ${db?._replace ? 'They will replace all current data on this device.' : 'Records with the same id will be replaced; everything else stays.'}`), async () => {
-    if (db?._replace) { try { await db._replace(docs); toast(t('تمت الاستعادة', 'Restored')); } catch (e) { errMsg(e); } return; }
+  // on a connected device a restore adds and updates; replacing everything would delete newer records on the other devices
+  const all = db?._replace && !SYNC.linked();
+  ask(t(`استعادة ${n} سجل من النسخة الاحتياطية${when} (منها ${nq} لدار القرآن)؟ ${all ? 'ستحل محل كل البيانات الحالية على هذا الجهاز.' : 'السجلات الموجودة بنفس المعرّف ستُستبدل، والباقي يبقى كما هو.'}`,
+    `Restore ${n} records from the backup${when} (${nq} of them for the Quran school)? ${all ? 'They will replace all current data on this device.' : 'Records with the same id will be replaced; everything else stays.'}`), async () => {
+    if (all) { try { await db._replace(docs); toast(t('تمت الاستعادة', 'Restored')); } catch (e) { errMsg(e); } return; }
     let i = 0; for (const [k, v] of Object.entries(docs)) { if (!await put(k, v)) return; if (++i % 25 === 0) toast(t(`جارٍ الاستعادة ${i} من ${n}`, `Restoring ${i} of ${n}`)); }
     toast(t('تمت الاستعادة', 'Restored'));
   }, t('استعادة', 'Restore'));
@@ -1077,6 +1083,7 @@ async function boot() {
   if (!db) { nodb = true; clearTimeout(boot.t); render(); return; }
   subscribe('n'); subscribe('q');
   db.doc('settings/main').onSnapshot(s => { SETTINGS = s.exists ? s.data() : {}; ready('settings', s); }, onErr);
+  if (LOCAL) { SYNC.init(); if (!window.Capacitor?.isNativePlatform?.() && !UPD.pwa) $('#appsBtn').hidden = false; }
   if (!LOCAL) { try { dl = await window.claude?.use?.('downloads'); } catch { dl = null; } if (dl) { $('#appsBtn').hidden = false; render(); } }
 }
 
@@ -1180,7 +1187,7 @@ const phoneT = c => `<span class="ltr">${esc(c.phone || t('لا يوجد رقم'
 V.home = () => {
   if (!S.classes.length && !S.children.length) return startHere();
   const lb = Number(lsGet('backup')) || 0, lbT = lb ? esc(fmtFull(ds(new Date(lb)))) : '';
-  const bnote = LOCAL && (SN.children.length || SQ.children.length) && Date.now() - lb > 7 * 864e5 ? `<div class="note row between"><span>${t(`البيانات محفوظة على هذا الجهاز فقط. ${lb ? 'آخر نسخة احتياطية: ' + lbT : 'لم تُحفظ نسخة احتياطية بعد'}. احفظ نسخة على فلاشة أو Google Drive كل أسبوع.`, `Data is saved on this device only. ${lb ? 'Last backup: ' + lbT : 'No backup yet'}. Save a copy to a USB stick or Google Drive every week.`)}</span><button class="btn" data-act="backup">${I.down} ${L('حفظ نسخة احتياطية', 'Save a backup')}</button></div>` : '';
+  const bnote = LOCAL && !SYNC.linked() && (SN.children.length || SQ.children.length) && Date.now() - lb > 7 * 864e5 ? `<div class="note row between"><span>${t(`البيانات محفوظة على هذا الجهاز فقط. ${lb ? 'آخر نسخة احتياطية: ' + lbT : 'لم تُحفظ نسخة احتياطية بعد'}. احفظ نسخة على فلاشة أو Google Drive كل أسبوع.`, `Data is saved on this device only. ${lb ? 'Last backup: ' + lbT : 'No backup yet'}. Save a copy to a USB stick or Google Drive every week.`)}</span><button class="btn" data-act="backup">${I.down} ${L('حفظ نسخة احتياطية', 'Save a backup')}</button></div>` : '';
   const td = today(), all = kids(), r = dayStats(all, td), m = td.slice(0, 7);
   const crs = classes().map(c => {
     const k = kidsOf(c.id), s = dayStats(k, td), n = k.length || 1;
@@ -1519,10 +1526,12 @@ V.data = () => {
   const lb = Number(lsGet('backup')) || 0;
   const ex = Q ? [['kids', 'الطلاب وأولياء الأمور', 'Students and parents', 'الاسم، الحلقة، الميلاد، ولي الأمر، الأرقام، عدد الأجزاء، الموضع الحالي', 'Name, circle, birth date, parent, numbers, juz count, current position'], ['juz', 'الأجزاء المحفوظة', 'Juz memorized', 'كل طالب والأجزاء التي أتمّها', 'Each student and the juz completed'], ['hifz', 'سجل التسميع', 'Recitation log', 'كل تسميع: من وإلى، عدد الآيات، التقدير', 'Every recitation: from, to, ayahs, grade'], ['exams', 'نتائج الاختبارات', 'Exam results', 'كل اختبار ودرجة كل طالب', 'Each exam and every score'], ['log', 'سجل التواصل', 'Contact log', 'كل مكالمة أو رسالة مع ولي الأمر', 'Every call or message with a parent'], ['fees', 'كشف المصروفات', 'Fees sheet', 'المطلوب والمدفوع والمتبقي عن ' + fmtM(UI.fMonth), 'Due, paid and remaining for ' + fmtM(UI.fMonth)], ['pays', 'سجل الدفعات', 'Payments', 'كل دفعة برقم الإيصال', 'Every payment with its receipt number']]
     : [['kids', 'الأطفال وأولياء الأمور', 'Children and parents', 'الاسم، الفصل، الميلاد، ولي الأمر، الأرقام، المستوى، عدد الكتب', 'Name, class, birth date, parent, numbers, level, books'], ['exams', 'نتائج الاختبارات', 'Exam results', 'كل اختبار ودرجة كل طفل والتقدير', 'Each exam, every score and grade'], ['books', 'الكتب المستلمة', 'Books received', 'كل طفل والكتب التي استلمها وتاريخ الاستلام', 'Each child, the books received and when'], ['log', 'سجل التواصل', 'Contact log', 'كل مكالمة أو رسالة أو مقابلة مع ولي الأمر', 'Every call, message or meeting with a parent'], ['fees', 'كشف المصروفات', 'Fees sheet', 'المطلوب والمدفوع والمتبقي عن ' + fmtM(UI.fMonth), 'Due, paid and remaining for ' + fmtM(UI.fMonth)], ['pays', 'سجل الدفعات', 'Payments', 'كل دفعة برقم الإيصال والتاريخ والمبلغ والبند', 'Every payment with receipt number, date, amount and item']];
-  const where = LOCAL ? t('هذه النسخة تعمل بدون إنترنت: البيانات محفوظة على هذا الجهاز وفي هذا البرنامج فقط، للقسمين معًا. احفظ نسخة احتياطية كل أسبوع على فلاشة أو Google Drive، وبها تنقل البيانات لجهاز آخر.', 'This copy works offline: the data of both sections is saved on this device only. Save a backup every week to a USB stick or Google Drive; the same file moves the data to another device.')
+  const where = LOCAL && SYNC.linked() ? t('البيانات محفوظة على هذا الجهاز وفي حساب الدار أونلاين. النسخة الاحتياطية ما زالت مفيدة لو حُذف شيء بالخطأ، لأن الحذف ينتقل لكل الأجهزة.', 'The data is saved on this device and in the school account online. A backup is still useful if something is deleted by mistake, because a deletion reaches every device.')
+    : LOCAL ? t('هذه النسخة تعمل بدون إنترنت: البيانات محفوظة على هذا الجهاز وفي هذا البرنامج فقط، للقسمين معًا. احفظ نسخة احتياطية كل أسبوع على فلاشة أو Google Drive، وبها تنقل البيانات لجهاز آخر.', 'This copy works offline: the data of both sections is saved on this device only. Save a backup every week to a USB stick or Google Drive; the same file moves the data to another device.')
     : t('البيانات محفوظة أونلاين مع هذه الصفحة على claude.ai، وتظهر لكل من تشاركين الصفحة معه. النسخة الاحتياطية تحفظ بيانات العام الدراسي الحالي للقسمين في ملف واحد، ويمكن فتحه في نسخة الكمبيوتر أو الموبايل.', 'The data is saved online with this page on claude.ai and is shown to everyone you share the page with. A backup saves this school year for both sections in one file, which the desktop or phone version can open.');
   return `<div class="vhead"><div><h2>${L('البيانات: حفظ واستيراد', 'Data: backup and import')}</h2><p>${t('النسخ الاحتياطي والاستعادة، واستيراد القوائم من Excel، وتصدير الكشوف.', 'Backup and restore, importing lists from Excel, and exporting sheets.')}</p></div></div>
   <div class="cols">
+    ${SYNC.card()}
     <section class="card" style="display:grid;gap:12px;align-content:start"><h3>${L('النسخ الاحتياطي', 'Backup')}</h3>
       <p class="mut sm">${where}</p>
       <p class="sm"><b style="display:inline">${t('آخر نسخة من هذا الجهاز', 'Last backup from this device')}:</b> ${lb ? esc(fmtFull(ds(new Date(lb)))) : t('لم تُحفظ بعد', 'none yet')}</p>
@@ -1618,19 +1627,20 @@ MOD.settings = (a, v) => {
       <span class="sm">${t('النسخة الحالية', 'Current version')}: <b style="display:inline">${esc(buildT(UPD.build))}</b>${window.DAR_SWAPPED ? ' · ' + t('محدّثة تلقائيًا', 'updated automatically') : ''}</span>
       <span class="mut sm">${UPD.base || UPD.pwa ? t('البرنامج يبحث عن نسخة جديدة تلقائيًا كل ما يكون فيه إنترنت، وبياناتك تفضل زي ما هي.', 'The app looks for a new version by itself whenever there is internet, and your data stays as it is.') : t('التحديث التلقائي غير مفعّل في هذه النسخة.', 'Automatic updates are not set up in this copy.')}</span>
       <div class="row">${UPD.base || UPD.pwa ? `<button type="button" class="btn" data-act="updCheck" ${UPD.busy ? 'disabled' : ''}>${L(UPD.busy ? 'جارٍ البحث…' : 'البحث عن تحديث', UPD.busy ? 'Checking…' : 'Check for updates')}</button>` : ''}${UPD.ready ? `<button type="button" class="btn pri" data-act="updNow">${L('تحديث الآن', 'Update now')}</button>` : ''}${window.DAR_SWAPPED ? `<button type="button" class="btn ghost" data-act="updBack">${L('الرجوع للنسخة المثبتة', 'Back to the installed version')}</button>` : ''}</div></div>` : ''}
-    <div class="soft row between" style="margin-top:12px"><span>${t('النسخ الاحتياطي، والاستعادة، والاستيراد من Excel في صفحة البيانات.', 'Backup, restore and Excel import are on the Data page.')}</span><a class="btn" href="#data" data-act="close">${L('صفحة البيانات', 'Data page')}</a></div>`,
+    <div class="soft row between" style="margin-top:12px"><span>${t('المزامنة بين الأجهزة، والنسخ الاحتياطي، والاستيراد من Excel في صفحة البيانات.', 'Sync between devices, backup, restore and Excel import are on the Data page.')}</span><a class="btn" href="#data" data-act="close">${L('صفحة البيانات', 'Data page')}</a></div>`,
     save: x => req(x.name, t('الاسم', 'the name')) && put('settings/main', {...SETTINGS, ...x})});
 };
 // downloading the desktop and Android versions from inside the page; the iPhone copy is a home-screen app on GitHub Pages
 const IPHONE_URL = 'https://maryamaljiar2005.github.io/dar-birr-alwalidain/';
 const APPS = [
-  {k: 'win', file: '/_blob/94462c463606a7b103f1145e3e9b7d75', name: 'Dar-Birr-Alwalidain-Windows.zip', t: ['الكمبيوتر (ويندوز)', 'Computer (Windows)'], d: ['افتح الملف المضغوط وشغّل <bdi style="white-space:nowrap">Dar-Birr-Alwalidain-Setup.exe</bdi>. لو ظهرت رسالة ويندوز الزرقاء اضغط «مزيد من المعلومات» ثم «تشغيل على أي حال». بعد التثبيت تظهر أيقونة «دار بر الوالدين» على سطح المكتب.', 'Open the zip and run <bdi style="white-space:nowrap">Dar-Birr-Alwalidain-Setup.exe</bdi>. If the blue Windows message appears, choose "More info" then "Run anyway". A desktop icon appears after setup.']},
+  // the Windows installer is in the GitHub repository, so this link works from every copy of the app
+  {k: 'win', url: 'https://github.com/maryamaljiar2005/dar-birr-alwalidain/raw/main/downloads/DarSetup.exe', t: ['الكمبيوتر (ويندوز)', 'Computer (Windows)'], d: ['نزّل <bdi style="white-space:nowrap">DarSetup.exe</bdi> وشغّله. لو ظهرت رسالة ويندوز الزرقاء اضغط «مزيد من المعلومات» ثم «تشغيل على أي حال». بعد التثبيت تظهر أيقونة «دار بر الوالدين - برنامج» على سطح المكتب.', 'Download <bdi style="white-space:nowrap">DarSetup.exe</bdi> and run it. If the blue Windows message appears, choose "More info" then "Run anyway". A desktop icon appears after setup.']},
   {k: 'android', file: '/_blob/41a0917c49c61720a6a0f02a5b2eaf7c', name: 'Dar-Birr-Alwalidain-Android.zip', t: ['موبايل أندرويد', 'Android phone'], d: ['نزّله من متصفح Chrome على الموبايل، افتح الملف المضغوط واضغط <bdi style="white-space:nowrap">Dar-Birr-Alwalidain.apk</bdi>، ووافق على التثبيت من هذا المصدر لو طلبها الموبايل.', 'Download it in Chrome on the phone, open the zip and tap <bdi style="white-space:nowrap">Dar-Birr-Alwalidain.apk</bdi>, allowing installs from this source if asked.']},
   {k: 'html', file: 'apps/dar-alwalidain-offline.txt', name: 'Dar-Birr-Alwalidain.html', t: ['ملف يعمل على أي كمبيوتر', 'One file for any computer'], d: ['ملف واحد يفتح بمتصفح Chrome أو Edge من غير تثبيت ولا إنترنت (يصلح للماك أيضًا).', 'A single file that opens in Chrome or Edge with no install and no internet (works on a Mac too).']}
 ];
-MOD.apps = () => modal({title: L('تحميل البرنامج على أجهزتك', 'Get the app on your devices'), body: `<div style="display:grid;gap:12px">${APPS.map(a => `<div class="soft row between" style="gap:12px"><div style="flex:1 1 240px"><b>${L(...a.t)}</b><p class="mut sm" style="margin:4px 0 0">${t(...a.d)}</p></div><button type="button" class="btn pri" data-act="getApp" data-k="${a.k}">${I.down} ${L('تحميل', 'Download')}</button></div>`).join('')}
+MOD.apps = () => modal({title: L('تحميل البرنامج على أجهزتك', 'Get the app on your devices'), body: `<div style="display:grid;gap:12px">${APPS.filter(a => a.url || !LOCAL).map(a => `<div class="soft row between" style="gap:12px"><div style="flex:1 1 240px"><b>${L(...a.t)}</b><p class="mut sm" style="margin:4px 0 0">${t(...a.d)}</p></div>${a.url ? `<a class="btn pri" href="${a.url}" target="_blank" rel="noopener">${I.down} ${L('تحميل', 'Download')}</a>` : `<button type="button" class="btn pri" data-act="getApp" data-k="${a.k}">${I.down} ${L('تحميل', 'Download')}</button>`}</div>`).join('')}
   <div class="soft row between" style="gap:12px"><div style="flex:1 1 240px"><b>${L('آيفون', 'iPhone')}</b><p class="mut sm" style="margin:4px 0 0">${t('افتح الرابط ده من Safari على الآيفون، واضغط «مشاركة» ثم «إضافة إلى الشاشة الرئيسية»، وافتحه بعد كده من الأيقونة دايمًا. يشتغل من غير إنترنت ويتحدّث لوحده.', 'Open this link in Safari on the iPhone, tap Share, then "Add to Home Screen", and always open it from that icon. It works offline and updates itself.')}</p><p class="sm" style="margin:6px 0 0"><bdi dir="ltr" style="word-break:break-all">${IPHONE_URL}</bdi></p></div><button type="button" class="btn pri" data-act="copyIphone">${I.copy} ${L('نسخ الرابط', 'Copy link')}</button></div>
-  <p class="mut sm">${t('كل نسخة تحفظ بياناتها على جهازها. لنقل البيانات بين الأجهزة استخدم «حفظ نسخة احتياطية» ثم «استعادة من ملف» من صفحة البيانات.', 'Each copy keeps its data on its own device. To move data between devices, save a backup and restore it from the Data page.')}</p></div>`});
+  <p class="mut sm">${SYNC.on ? t('لتظهر البيانات نفسها على كل الأجهزة، سجّل الدخول بحساب الدار من صفحة البيانات على كل جهاز.', 'To see the same data on every device, sign in with the school account on the Data page of each one.') : t('كل نسخة تحفظ بياناتها على جهازها. لنقل البيانات بين الأجهزة استخدم «حفظ نسخة احتياطية» ثم «استعادة من ملف» من صفحة البيانات.', 'Each copy keeps its data on its own device. To move data between devices, save a backup and restore it from the Data page.')}</p></div>`});
 async function getApp(k, btn) {
   const a = APPS.find(x => x.k === k); if (!a || !dl) return toast(t('التحميل غير متاح هنا', 'Downloading is not available here'));
   const html = btn.innerHTML; btn.disabled = true; btn.textContent = t('جارٍ التجهيز…', 'Preparing…');
@@ -1862,6 +1872,270 @@ MOD.imp = () => {
     saveLabel: t(`استيراد ${nw.length}`, `Import ${nw.length}`),
     save: () => doImport()});
 };
+/* ---------- sync between devices (computer, Android and iPhone copies) ----------
+   The data stays in this device's own storage and the app keeps working without internet. When the device is connected to the
+   school's account, changes are also exchanged with a Firebase (Firestore) database over its REST API.
+   - base: for every record, the last version this device and the cloud agreed on. A record that differs from it is waiting to be sent.
+   - A record changed on two devices is merged field by field against that base (so two people can take attendance of one class).
+   - Every write names the cloud version it replaces; if another device was faster, the record is read again, merged and resent.
+   The two values below only say which database to talk to; they are not secrets. Access is decided by firestore.rules. */
+const CLOUD = {key: 'AIzaSyAgxU_tUhZqkRdpd4-OarTnmfnETiqUEWc', project: 'dar-birr-alwalidain'};
+const SYNC = (() => {
+  const on = LOCAL && !!CLOUD.key && !!CLOUD.project;
+  const COL = 'dar', PAGE = 300, BATCH = 200, EVERY = 30000;
+  const DOCS = `projects/${CLOUD.project}/databases/(default)/documents`, FS = 'https://firestore.googleapis.com/v1/' + DOCS;
+  const base = new Map();        // path -> {v: canonical JSON or null when deleted, ut: cloud version}
+  let meta = {}, sdb = null, tok = null, cand = null, active = false, busy = false, again = false, err = '', wait = 0, fails = 0, soon = 0;
+
+  /* values */
+  const isObj = x => !!x && typeof x === 'object' && !Array.isArray(x);
+  const canon = x => Array.isArray(x) ? '[' + x.map(y => canon(y === undefined ? null : y)).join(',') + ']'
+    : isObj(x) ? '{' + Object.keys(x).filter(k => x[k] !== undefined).sort().map(k => JSON.stringify(k) + ':' + canon(x[k])).join(',') + '}' : JSON.stringify(x);
+  const memo = new WeakMap();    // stored records are frozen, so their text never changes
+  const text = o => { let s = memo.get(o); if (!s) memo.set(o, s = canon(o)); return s; };
+  const same = (a, b) => a === b || (a !== undefined && b !== undefined && canon(a) === canon(b));
+  // undefined means "not there". known: there is a common earlier version; without one the cloud wins
+  function merge3(b, l, r, known) {
+    if (same(l, r) || (known && same(l, b))) return r;
+    if (known && same(r, b)) return l;
+    if (isObj(l) && isObj(r)) {
+      const o = {}, bo = isObj(b) ? b : {};
+      for (const k of new Set([...Object.keys(l), ...Object.keys(r)])) { const v = merge3(bo[k], l[k], r[k], known); if (v !== undefined) o[k] = v; }
+      return o;
+    }
+    if (l === undefined) return r;
+    if (r === undefined) return l;
+    return known ? l : r;
+  }
+  // cloud times have up to nine decimals; make them comparable as text
+  const tk = s => { const [a, f = ''] = String(s || '').replace('Z', '').split('.'); return a + '.' + f.padEnd(9, '0'); };
+  const okPath = p => /^[\w.~:@+-]+(\/[\w.~:@+-]+)+$/.test(p) && p.split('/').length % 2 === 0;
+  const docId = p => p.replace(/\//g, '|');
+
+  /* this device's sync notes, in a database of their own so older copies of the app are not affected */
+  const openS = () => new Promise((res, rej) => {
+    const q = indexedDB.open(LKEY + '-sync', 1);
+    q.onupgradeneeded = () => { q.result.createObjectStore('base'); q.result.createObjectStore('kv'); };
+    q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
+  });
+  const tx = (stores, f) => new Promise((res, rej) => { const x = sdb.transaction(stores, 'readwrite'); f(x); x.oncomplete = () => res(); x.onerror = x.onabort = () => rej(x.error); });
+  const saveMeta = () => tx(['kv'], x => x.objectStore('kv').put({...meta}, 'meta'));
+  const saveBase = paths => tx(['base'], x => { const s = x.objectStore('base'); paths.forEach(p => base.has(p) ? s.put(base.get(p), p) : s.delete(p)); });
+  const clearBase = () => { base.clear(); delete meta.cursor; return tx(['base', 'kv'], x => { x.objectStore('base').clear(); x.objectStore('kv').put({...meta}, 'meta'); }); };
+
+  /* requests */
+  async function post(url, body, auth, form) {
+    const c = new AbortController(), tm = setTimeout(() => c.abort(), 30000);
+    try {
+      let r;
+      try { r = await fetch(url, {method: 'POST', cache: 'no-store', signal: c.signal, body: form ? new URLSearchParams(body) : JSON.stringify(body), headers: {...(form ? {} : {'Content-Type': 'application/json'}), ...(auth ? {Authorization: 'Bearer ' + auth} : {})}}); }
+      catch { throw {net: true}; }
+      let j = null; try { j = await r.json(); } catch {}
+      if (!r.ok) { const e = (Array.isArray(j) ? j[0] : j)?.error; throw {http: r.status, status: e?.status || '', message: String(e?.message || e || '')}; }
+      return j;
+    } finally { clearTimeout(tm); }
+  }
+  const setTok = (id, secs) => { tok = {id, till: Date.now() + (Number(secs) || 3600) * 1000 - 120000}; };
+  async function token() {
+    if (tok && Date.now() < tok.till) return tok.id;
+    if (!meta.refresh) throw {login: true};
+    try {
+      const j = await post('https://securetoken.googleapis.com/v1/token?key=' + encodeURIComponent(CLOUD.key), {grant_type: 'refresh_token', refresh_token: meta.refresh}, null, true);
+      setTok(j.id_token, j.expires_in);
+      if (j.refresh_token && j.refresh_token !== meta.refresh) { meta.refresh = j.refresh_token; await saveMeta(); }
+      return tok.id;
+    } catch (e) {
+      if (/TOKEN_EXPIRED|USER_DISABLED|USER_NOT_FOUND|INVALID_REFRESH_TOKEN|INVALID_GRANT/.test(e.message || '')) { delete meta.refresh; await saveMeta(); throw {login: true}; }
+      throw e;
+    }
+  }
+  async function cloud(path, body) {
+    try { return await post(FS + path, body, await token()); }
+    catch (e) { if (e.http !== 401) throw e; tok = null; return post(FS + path, body, await token()); }
+  }
+  const read = d => {
+    const f = d.fields || {}, p = f.p?.stringValue || '';
+    let v; if (!f.d?.booleanValue) { try { v = JSON.parse(f.v.stringValue); } catch { return null; } if (!isObj(v)) return null; }
+    return okPath(p) ? {p, v, ut: d.updateTime, t: f.t?.timestampValue, name: d.name} : null;
+  };
+  const query = (start, limit = PAGE) => cloud(':runQuery', {structuredQuery: {from: [{collectionId: COL}], limit, ...(start ? {startAt: start} : {}),
+    orderBy: [{field: {fieldPath: 't'}, direction: 'ASCENDING'}, {field: {fieldPath: '__name__'}, direction: 'ASCENDING'}]}}).then(a => a.filter(x => x.document).map(x => x.document));
+
+  // is there any record in the account? Deleted ones do not count
+  const holds = () => cloud(':runQuery', {structuredQuery: {from: [{collectionId: COL}], limit: 1, where: {fieldFilter: {field: {fieldPath: 'd'}, op: 'EQUAL', value: {booleanValue: false}}}}}).then(a => a.some(x => x.document));
+
+  /* cloud -> device. The merge and the change in memory happen in one step, so nothing typed meanwhile is lost */
+  async function take(docs) {
+    const ch = [], seen = [];
+    for (const d of docs) {
+      const b = base.get(d.p);
+      if (b && tk(d.ut) <= tk(b.ut)) continue;
+      const l = db._peek(d.p), m = merge3(b && b.v !== null ? JSON.parse(b.v) : undefined, l, d.v, !!b);
+      if (!same(m, l)) ch.push([d.p, m]);
+      base.set(d.p, {v: d.v === undefined ? null : canon(d.v), ut: d.ut}); seen.push(d.p);
+    }
+    if (ch.length) await db._apply(ch);
+    if (seen.length) await saveBase(seen);
+    return seen.length;
+  }
+  const after = c => ({values: [{timestampValue: c.t}, {referenceValue: c.n}], before: false});
+  async function pull() {
+    const c0 = meta.cursor, back = !!c0 && !c0.settled;
+    // while records are arriving, look back a little: a write from another device can appear slightly late
+    let start = !c0 ? null : back ? {values: [{timestampValue: new Date(Date.parse(c0.t) - 15000).toISOString()}], before: true} : after(c0);
+    let cur = c0, news = 0, total = 0;
+    for (;;) {
+      const raw = await query(start), last = raw[raw.length - 1];
+      news += await take(raw.map(read).filter(Boolean)); total += raw.length;
+      if (!last) break;
+      const at = {t: last.fields.t.timestampValue, n: last.name};
+      if (!cur || tk(at.t) >= tk(cur.t)) cur = at;
+      if (raw.length < PAGE) break;
+      start = after(at);
+      if (!back) { meta.cursor = {...cur, settled: false}; await saveMeta(); }
+    }
+    if (cur) { meta.cursor = {t: cur.t, n: cur.n, settled: back ? !news && cur.t === c0.t : !!c0 && !total}; await saveMeta(); }
+  }
+  /* device -> cloud */
+  function pending() {
+    const a = [], all = db._all();
+    for (const p in all) { const s = text(all[p]); if (s !== base.get(p)?.v && okPath(p)) a.push({p, s}); }
+    for (const [p, b] of base) if (b.v !== null && !(p in all)) a.push({p, s: null});
+    return a;
+  }
+  async function send(list) {
+    const j = await cloud(':commit', {writes: list.map(({p, s}) => ({
+      update: {name: `${DOCS}/${COL}/${docId(p)}`, fields: {p: {stringValue: p}, d: {booleanValue: s === null}, v: {stringValue: s === null ? '' : s}}},
+      currentDocument: base.has(p) ? {updateTime: base.get(p).ut} : {exists: false},
+      updateTransforms: [{fieldPath: 't', setToServerValue: 'REQUEST_TIME'}]}))});
+    list.forEach(({p, s}, i) => base.set(p, {v: s, ut: j.writeResults[i].updateTime || j.commitTime}));
+    await saveBase(list.map(x => x.p));
+  }
+  const clash = e => e.http === 409 || e.http === 404 || e.status === 'FAILED_PRECONDITION';
+  // another device changed some of these first: read them again, merge, and leave them for the next round
+  async function reread(list) {
+    const j = await cloud(':batchGet', {documents: list.map(x => `${DOCS}/${COL}/${docId(x.p)}`)}), gone = [];
+    await take(j.filter(x => x.found).map(x => read(x.found)).filter(Boolean));
+    j.forEach(x => { if (x.missing) { const p = x.missing.slice(x.missing.lastIndexOf('/') + 1).replace(/\|/g, '/'); if (base.delete(p)) gone.push(p); } });
+    if (gone.length) await saveBase(gone);
+  }
+  async function push() {
+    for (let round = 0; round < 5; round++) {
+      const all = pending(), list = all.filter(x => !x.s || x.s.length < 300000);
+      if (all.length > list.length) err = t('سجل واحد أو أكثر كبير جدًا ولم يُزامَن', 'One or more records are too large to sync');
+      if (!list.length) return;
+      let hit = false;
+      // a request may hold 10 MB: count both the number of records and their size
+      for (let i = 0; i < list.length;) {
+        const part = []; let size = 0;
+        while (i < list.length && part.length < BATCH && (!part.length || size + (list[i].s || '').length < 1500000)) { size += (list[i].s || '').length; part.push(list[i++]); }
+        try { await send(part); } catch (e) { if (!clash(e)) throw e; hit = true; await reread(part); }
+      }
+      if (!hit) return;
+    }
+    again = true;
+  }
+
+  const paint = () => { if (UI.view === 'data' && !M) render(); };
+  const why = e => e?.login ? t('انتهى تسجيل الدخول، سجّل الدخول مرة أخرى', 'Signed out; please sign in again')
+    : e?.net ? t('لا يوجد إنترنت، ستُرسل التغييرات عند عودته', 'No internet; changes will be sent when it is back')
+    : e?.http === 403 ? t('الحساب ليس له صلاحية على بيانات الدار', 'This account has no access to the data')
+    : e?.http === 429 ? t('انتهى الحد اليومي المجاني، ستُكمل المزامنة لاحقًا', 'The daily free limit is used up; sync will continue later')
+    : t('تعذّرت المزامنة الآن، ستُعاد المحاولة', 'Could not sync now; it will try again');
+  // asked while a sync is running: go round once more, and let the caller wait for the end of it
+  let current = null;
+  function run() {
+    if (!active || !meta.uid || cand) return Promise.resolve();
+    if (busy) { again = true; return current; }
+    return current = round();
+  }
+  async function round() {
+    busy = true; err = ''; paint();
+    try { do { again = false; await pull(); await push(); } while (again && ++fails < 5); fails = 0; wait = 0; meta.last = Date.now(); await saveMeta(); }
+    catch (e) { err = why(e); fails++; wait = Date.now() + (e?.http === 429 ? 30 * 60000 : Math.min(300000, 5000 * 2 ** Math.min(fails, 6))); }
+    finally { busy = false; if (again) { again = false; if (!err) later(); } paint(); }
+  }
+  const later = () => { if (!active || !meta.uid) return; clearTimeout(soon); soon = setTimeout(run, 1500); };
+  const tick = () => { if (document.visibilityState === 'visible' && Date.now() > wait) run(); };
+
+  async function init() {
+    if (!on || !db?._apply) return;
+    const go = async () => {
+      sdb = await openS();
+      await new Promise((res, rej) => {
+        const x = sdb.transaction(['base', 'kv']), b = x.objectStore('base'), k = b.getAllKeys(), v = b.getAll(), m = x.objectStore('kv').get('meta');
+        x.oncomplete = () => { k.result.forEach((p, i) => base.set(p, v.result[i])); meta = m.result || {}; res(); }; x.onerror = () => rej(x.error);
+      });
+      // the records are gone but the notes are not (storage was cleaned): fetch everything again instead of deleting it everywhere
+      if (meta.uid && !Object.keys(db._all()).length && [...base.values()].some(b => b.v !== null)) await clearBase();
+      active = true; db._changed = later;
+      setInterval(tick, EVERY);
+      addEventListener('online', () => { wait = 0; run(); });
+      document.addEventListener('visibilitychange', tick);
+      paint(); run();
+    };
+    // two windows of the app on one device: only one of them syncs
+    let started = false; const first = () => { started = true; return go(); };
+    try { if (!navigator.locks) throw 0; navigator.locks.request(LKEY + '-sync', () => first().then(() => new Promise(() => {}))).catch(() => { if (!started) first().catch(() => {}); }); }
+    catch { if (!started) first().catch(() => {}); }
+  }
+
+  /* connecting this device */
+  async function signIn(email, pass) {
+    if (!active) { toast(t('البرنامج مفتوح في نافذة أخرى، أغلقها أولًا', 'The app is open in another window; close it first')); return false; }
+    let j;
+    try { j = await post('https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=' + encodeURIComponent(CLOUD.key), {email, password: pass, returnSecureToken: true}); }
+    catch (e) {
+      toast(e.net ? t('لا يوجد إنترنت', 'No internet') : /INVALID_LOGIN|EMAIL_NOT_FOUND|INVALID_PASSWORD|INVALID_EMAIL|MISSING/.test(e.message) ? t('البريد أو كلمة المرور غير صحيحة', 'Wrong email or password')
+        : /TOO_MANY/.test(e.message) ? t('محاولات كثيرة، انتظر قليلًا', 'Too many tries; wait a little') : t('تعذّر تسجيل الدخول', 'Could not sign in'));
+      return false;
+    }
+    setTok(j.idToken, j.expiresIn);
+    cand = {uid: j.localId, email: j.email || email, refresh: j.refreshToken};
+    // signing in again on a connected device: carry on from where it stopped
+    if (meta.uid === cand.uid && base.size) { await finish('merge'); return true; }
+    try {
+      const has = await holds(), mine = Object.keys(db._all()).length;
+      if (has && mine) { choose(mine); return false; }
+      await finish('merge'); return true;
+    } catch (e) { cand = null; tok = null; toast(why(e)); return false; }
+  }
+  const choose = n => modal({title: L('توصيل هذا الجهاز', 'Connect this device'), body: `<p>${t(`على هذا الجهاز ${n} سجل، وفي حساب الدار بيانات محفوظة بالفعل. ماذا نفعل؟`, `This device has ${n} records, and the school account already holds data. What should happen?`)}</p>
+    <div style="display:grid;gap:12px;margin-top:14px">
+      <div class="soft"><b>${L('استخدام بيانات الحساب', 'Use the account data')}</b><p class="mut sm" style="margin:4px 0 10px">${t('لو بيانات هذا الجهاز قديمة أو مكررة. تُحفظ نسخة احتياطية منها أولًا، ثم تحل بيانات الحساب محلها.', 'If the data here is old or a duplicate. A backup of it is saved first, then the account data replaces it.')}</p><button type="button" class="btn pri" data-act="syncTake">${L('استخدام بيانات الحساب', 'Use the account data')}</button></div>
+      <div class="soft"><b>${L('جمع الاثنين', 'Combine both')}</b><p class="mut sm" style="margin:4px 0 10px">${t('لو على هذا الجهاز أسماء أو دفعات غير موجودة في الحساب. الطفل المسجل يدويًا على الجهازين سيظهر مرتين.', 'If this device has children or payments the account does not. A child typed in separately on both devices will appear twice.')}</p><button type="button" class="btn" data-act="syncMerge">${L('جمع الاثنين', 'Combine both')}</button></div></div>`});
+  async function finish(how) {
+    if (!cand) return;
+    if (how === 'take') {
+      const all = db._all();
+      try { await dl.save({filename: 'dar-birr-alwalidain-before-sync-' + today() + '.json', data: JSON.stringify({app: 'dar-alwalidain', v: 2, at: today(), ts: Date.now(), docs: all})}); }
+      catch { toast(t('لم تُحفظ النسخة الاحتياطية، فلم يتغير شيء', 'The backup was not saved, so nothing was changed')); return; }
+      await db._apply(Object.keys(all).map(p => [p, undefined]));
+    }
+    const keep = how === 'merge' && meta.uid === cand.uid && base.size;
+    if (!keep) { meta = {}; await clearBase(); }
+    Object.assign(meta, cand); cand = null; await saveMeta();
+    closeM(); wait = 0; fails = 0;
+    toast(t('تم التوصيل، جارٍ المزامنة…', 'Connected; syncing…'));
+    await run();
+    if (!err) toast(t('تمت المزامنة', 'Synced'));
+  }
+  const stop = () => ask(t('إيقاف المزامنة على هذا الجهاز؟ البيانات تبقى عليه وفي حساب الدار، لكن التغييرات الجديدة لن تنتقل بين الأجهزة.', 'Stop syncing on this device? The data stays here and in the account, but new changes will not move between devices.'), async () => {
+    meta = {}; tok = null; err = ''; await clearBase(); render(); toast(t('توقفت المزامنة على هذا الجهاز', 'Sync is off on this device'));
+  }, t('إيقاف', 'Stop'));
+
+  const status = () => busy ? t('جارٍ المزامنة…', 'Syncing…') : err ? err : meta.last ? t('آخر مزامنة: ', 'Last sync: ') + new Date(meta.last).toLocaleString(LOC, {dateStyle: 'medium', timeStyle: 'short'}) : t('لم تتم المزامنة بعد', 'Not synced yet');
+  const card = () => !on ? '' : `<section class="card" style="display:grid;gap:12px;align-content:start"><h3>${L('المزامنة بين الأجهزة', 'Sync between devices')}</h3>${meta.uid
+    ? `<p class="sm"><b style="display:inline">${t('الحساب', 'Account')}:</b> <bdi dir="ltr">${esc(meta.email || '')}</bdi></p><p class="${err ? 'sm' : 'mut sm'}" id="syncState">${esc(status())}</p>
+      <div class="row">${meta.refresh ? `<button type="button" class="btn pri" data-act="syncNow" ${busy ? 'disabled' : ''}>${L('مزامنة الآن', 'Sync now')}</button>` : `<button type="button" class="btn pri" data-act="syncIn">${L('تسجيل الدخول', 'Sign in')}</button>`}<button type="button" class="btn ghost" data-act="syncStop">${L('إيقاف المزامنة', 'Stop syncing')}</button></div>`
+    : `<p class="mut sm">${t('سجّل الدخول بحساب الدار على كل جهاز، فتظهر البيانات نفسها على الكمبيوتر والأندرويد والآيفون. البرنامج يظل يعمل بدون إنترنت، ويرسل التغييرات عند عودته. ابدأ بالجهاز الذي عليه البيانات الكاملة.', 'Sign in with the school account on every device to see the same data on computers, Android phones and iPhones. The app still works offline and sends the changes later. Start with the device that has the complete data.')}</p><div class="row"><button type="button" class="btn pri" data-act="syncIn">${L('تسجيل الدخول', 'Sign in')}</button></div>`}</section>`;
+  const form = () => modal({title: L('الدخول بحساب الدار', 'Sign in with the school account'), saveLabel: t('دخول', 'Sign in'), body: `<div class="fg">
+    ${lab('البريد الإلكتروني', 'Email', `<input name="email" type="email" dir="ltr" autocomplete="username" value="${esc(meta.email || '')}">`, 1)}
+    ${lab('كلمة المرور', 'Password', `<input name="pass" type="password" dir="ltr" autocomplete="current-password">`, 1)}</div>`,
+    save: async () => { const f = $('#mf').elements, e = f.email.value.trim(), p = f.pass.value; if (!req(e, t('البريد', 'the email')) || !req(p, t('كلمة المرور', 'the password'))) return false; cand = null; return signIn(e, p); }});
+  dlg.addEventListener('close', () => { if (!dlg.open && cand) { cand = null; tok = null; } });
+  return {on, linked: () => !!meta.uid, init, run: () => { wait = 0; fails = 0; return run(); }, card, form, finish, stop};
+})();
 /* ---------- Quran school: memorization, recitation sessions, juz ---------- */
 const suraOpts = sel => SURA.map((s, i) => opt(i + 1, (i + 1) + ' · ' + t(s.ar, s.en), sel)).join('');
 const gradeChip = g => HG[g] ? `<span class="gr ${g}">${t(...HG[g])}</span>` : '';
@@ -2059,6 +2333,12 @@ const ACT = {
   updNow: () => { if (M?.save && M.k !== 'settings') return toast(t('احفظ أو أغلق النافذة المفتوحة أولًا', 'Save or close the open window first')); location.reload(); },
   updCheck: async () => { const again = () => { if (M?.k === 'settings') openM('settings', null, vals($('#mf'))); }; const p = checkUpdate(true); again(); await p; again(); },
   updBack: () => ask(t('الرجوع للنسخة المثبتة على الجهاز؟ البيانات لن تتأثر، ولن تُنزَّل هذه النسخة مرة أخرى.', 'Go back to the version installed on this device? Your data is not affected, and this version will not be downloaded again.'), updBack, t('رجوع', 'Go back')),
+  // sync between devices
+  syncIn: () => SYNC.form(),
+  syncNow: () => SYNC.run(),
+  syncStop: () => SYNC.stop(),
+  syncTake: () => SYNC.finish('take'),
+  syncMerge: () => SYNC.finish('merge'),
   // the two sections, the language and the theme
   enter: d => { lsSet('side', d.v); setSide(d.v); go('home'); },
   side: d => { lsSet('side', d.v); setSide(d.v); if (UI.view === 'start') go('home'); },
