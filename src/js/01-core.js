@@ -268,12 +268,14 @@ async function localDB() {
     try { Object.entries(JSON.parse(lsGet('db') || '{}')).forEach(([k, v]) => map.set(k, Object.freeze(v))); } catch {}
   }
   const save = paths => new Promise((res, rej) => {
+    api._changed?.();
     if (idb) {
       const tx = idb.transaction('docs', 'readwrite'), os = tx.objectStore('docs');
       paths.forEach(p => map.has(p) ? os.put(map.get(p), p) : os.delete(p));
       tx.oncomplete = () => res(); tx.onerror = tx.onabort = () => rej({code: tx.error?.name === 'QuotaExceededError' ? 'quota_exceeded' : 'unavailable', message: String(tx.error)});
     } else { try { localStorage.setItem(LKEY + '-db', JSON.stringify(Object.fromEntries(map))); res(); } catch { rej({code: 'quota_exceeded', message: 'storage full'}); } }
   });
+  const api = {};
   let nt = 0; const notify = () => { if (!nt) nt = setTimeout(() => { nt = 0; Ls.forEach(l => l()); }, 0); };
   const meta = {fromCache: false, hasPendingWrites: false};
   const snap = p => ({id: p.slice(p.lastIndexOf('/') + 1), exists: map.has(p), data: () => map.get(p), metadata: meta});
@@ -301,8 +303,10 @@ async function localDB() {
     onSnapshot(next) { const l = () => next(snap(p)); Ls.add(l); setTimeout(l, 0); return () => Ls.delete(l); },
     collection: c => coll(p + '/' + c)});
   const coll = c => Object.assign(query(c), {path: c, doc: id => ref(c + '/' + (id || uid())), add: async d => { const x = ref(c + '/' + uid()); await x.set(d); return x; }});
-  return {doc: ref, collection: coll, _all: () => Object.fromEntries(map),
-    async _replace(docs) { const old = [...map.keys()]; map.clear(); for (const [k, v] of Object.entries(docs)) map.set(k, Object.freeze(clone(v))); notify(); await save([...new Set([...old, ...map.keys()])]); }};
+  // _peek, _apply and _changed are for the sync between devices (04b-sync.js)
+  return Object.assign(api, {doc: ref, collection: coll, _all: () => Object.fromEntries(map), _peek: p => map.get(p),
+    async _apply(list) { for (const [p, v] of list) { if (v === undefined) map.delete(p); else map.set(p, Object.freeze(clone(v))); } notify(); await save(list.map(x => x[0])); },
+    async _replace(docs) { const old = [...map.keys()]; map.clear(); for (const [k, v] of Object.entries(docs)) map.set(k, Object.freeze(clone(v))); notify(); await save([...new Set([...old, ...map.keys()])]); }});
 }
 const localDL = {save: async ({filename, data}) => {
   const a = document.createElement('a');
@@ -426,9 +430,11 @@ async function doRestore(file) {
   const docs = Object.fromEntries(Object.entries(j.docs).filter(([k, v]) => /^[\w.~:@+-]+(\/[\w.~:@+-]+)+$/.test(k) && k.split('/').length % 2 === 0 && v && typeof v === 'object' && !Array.isArray(v)));
   const n = Object.keys(docs).length, nq = Object.keys(docs).filter(k => k.startsWith('q_')).length;
   const when = j.at ? t(' بتاريخ ', ' dated ') + fmtFull(String(j.at).slice(0, 10)) : '';
-  ask(t(`استعادة ${n} سجل من النسخة الاحتياطية${when} (منها ${nq} لدار القرآن)؟ ${db?._replace ? 'ستحل محل كل البيانات الحالية على هذا الجهاز.' : 'السجلات الموجودة بنفس المعرّف ستُستبدل، والباقي يبقى كما هو.'}`,
-    `Restore ${n} records from the backup${when} (${nq} of them for the Quran school)? ${db?._replace ? 'They will replace all current data on this device.' : 'Records with the same id will be replaced; everything else stays.'}`), async () => {
-    if (db?._replace) { try { await db._replace(docs); toast(t('تمت الاستعادة', 'Restored')); } catch (e) { errMsg(e); } return; }
+  // on a connected device a restore adds and updates; replacing everything would delete newer records on the other devices
+  const all = db?._replace && !SYNC.linked();
+  ask(t(`استعادة ${n} سجل من النسخة الاحتياطية${when} (منها ${nq} لدار القرآن)؟ ${all ? 'ستحل محل كل البيانات الحالية على هذا الجهاز.' : 'السجلات الموجودة بنفس المعرّف ستُستبدل، والباقي يبقى كما هو.'}`,
+    `Restore ${n} records from the backup${when} (${nq} of them for the Quran school)? ${all ? 'They will replace all current data on this device.' : 'Records with the same id will be replaced; everything else stays.'}`), async () => {
+    if (all) { try { await db._replace(docs); toast(t('تمت الاستعادة', 'Restored')); } catch (e) { errMsg(e); } return; }
     let i = 0; for (const [k, v] of Object.entries(docs)) { if (!await put(k, v)) return; if (++i % 25 === 0) toast(t(`جارٍ الاستعادة ${i} من ${n}`, `Restoring ${i} of ${n}`)); }
     toast(t('تمت الاستعادة', 'Restored'));
   }, t('استعادة', 'Restore'));
@@ -626,6 +632,7 @@ async function boot() {
   if (!db) { nodb = true; clearTimeout(boot.t); render(); return; }
   subscribe('n'); subscribe('q');
   db.doc('settings/main').onSnapshot(s => { SETTINGS = s.exists ? s.data() : {}; ready('settings', s); }, onErr);
+  if (LOCAL) { SYNC.init(); if (!window.Capacitor?.isNativePlatform?.() && !UPD.pwa) $('#appsBtn').hidden = false; }
   if (!LOCAL) { try { dl = await window.claude?.use?.('downloads'); } catch { dl = null; } if (dl) { $('#appsBtn').hidden = false; render(); } }
 }
 

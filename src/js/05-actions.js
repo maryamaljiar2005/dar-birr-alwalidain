@@ -61,6 +61,12 @@ const ACT = {
   updNow: () => { if (M?.save && M.k !== 'settings') return toast(t('احفظ أو أغلق النافذة المفتوحة أولًا', 'Save or close the open window first')); location.reload(); },
   updCheck: async () => { const again = () => { if (M?.k === 'settings') openM('settings', null, vals($('#mf'))); }; const p = checkUpdate(true); again(); await p; again(); },
   updBack: () => ask(t('الرجوع للنسخة المثبتة على الجهاز؟ البيانات لن تتأثر، ولن تُنزَّل هذه النسخة مرة أخرى.', 'Go back to the version installed on this device? Your data is not affected, and this version will not be downloaded again.'), updBack, t('رجوع', 'Go back')),
+  // sync between devices
+  syncIn: () => SYNC.form(),
+  syncNow: () => SYNC.run(),
+  syncStop: () => SYNC.stop(),
+  syncTake: () => SYNC.finish('take'),
+  syncMerge: () => SYNC.finish('merge'),
   // the two sections, the language and the theme
   enter: d => { lsSet('side', d.v); setSide(d.v); go('home'); },
   side: d => { lsSet('side', d.v); setSide(d.v); if (UI.view === 'start') go('home'); },
